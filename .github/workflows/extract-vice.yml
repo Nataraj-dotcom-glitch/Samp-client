@@ -1,4 +1,4 @@
-name: Extract VICE.zip
+name: Extract uploaded ZIP archives
 
 on:
   workflow_dispatch:
@@ -15,55 +15,58 @@ jobs:
         with:
           ref: main
 
-      - name: Validate and extract archive
+      - name: Validate and extract ZIP archives
         shell: bash
         run: |
           set -euo pipefail
-          test -f VICE.zip || { echo "VICE.zip not found at repository root"; exit 1; }
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
           from zipfile import ZipFile
           import stat
 
-          archive = Path("VICE.zip")
-          destination = Path("VICE-extracted")
-          max_total = 1024 * 1024 * 1024
-          max_files = 20000
+          archives = [
+              (Path("VICE.zip"), Path("VICE-extracted")),
+              (Path("samp.zip"), Path("samp-extracted")),
+          ]
+          present = [(a, d) for a, d in archives if a.is_file()]
+          if not present:
+              raise SystemExit("Neither VICE.zip nor samp.zip was found at repository root.")
 
-          with ZipFile(archive) as z:
-              entries = z.infolist()
-              if len(entries) > max_files:
-                  raise SystemExit(f"Archive contains too many entries: {len(entries)}")
-              total = 0
-              for info in entries:
-                  name = info.filename.replace("\\", "/")
-                  p = PurePosixPath(name)
-                  mode = info.external_attr >> 16
-                  if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
-                      raise SystemExit(f"Unsafe archive path: {info.filename}")
-                  if stat.S_ISLNK(mode):
-                      raise SystemExit(f"Symlink entry is not allowed: {info.filename}")
-                  total += info.file_size
-                  if total > max_total:
-                      raise SystemExit("Expanded archive exceeds 1 GiB safety limit")
-              bad = z.testzip()
-              if bad:
-                  raise SystemExit(f"Corrupt ZIP entry: {bad}")
-              destination.mkdir(parents=True, exist_ok=True)
-              z.extractall(destination)
-          print(f"Extracted {len(entries)} entries ({total} bytes) into {destination}")
+          for archive, destination in present:
+              with ZipFile(archive) as z:
+                  entries = z.infolist()
+                  if len(entries) > 20000:
+                      raise SystemExit(f"{archive}: too many entries ({len(entries)})")
+                  total = 0
+                  for info in entries:
+                      name = info.filename.replace("\\", "/")
+                      p = PurePosixPath(name)
+                      mode = info.external_attr >> 16
+                      if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
+                          raise SystemExit(f"{archive}: unsafe path: {info.filename}")
+                      if stat.S_ISLNK(mode):
+                          raise SystemExit(f"{archive}: symlink entry not allowed: {info.filename}")
+                      total += info.file_size
+                      if total > 1024 * 1024 * 1024:
+                          raise SystemExit(f"{archive}: expanded size exceeds 1 GiB")
+                  bad = z.testzip()
+                  if bad:
+                      raise SystemExit(f"{archive}: corrupt ZIP entry: {bad}")
+                  destination.mkdir(parents=True, exist_ok=True)
+                  z.extractall(destination)
+              print(f"{archive}: extracted {len(entries)} entries ({total} bytes) into {destination}")
           PY
 
-      - name: Commit extracted files without touching existing files
+      - name: Commit extracted folders
         shell: bash
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add VICE-extracted/
+          git add VICE-extracted/ samp-extracted/
           if git diff --cached --quiet; then
             echo "No extracted-file changes to commit."
             exit 0
           fi
-          git commit -m "Extract VICE.zip into VICE-extracted"
+          git commit -m "Extract VICE.zip and samp.zip archives"
           git push origin HEAD:main
